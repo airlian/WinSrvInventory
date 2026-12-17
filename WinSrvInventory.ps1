@@ -9,7 +9,7 @@
       v2 adds forensics sections (11-22) closing data-only gaps.
 
       1. Windows Services
-      2. Installed Applications
+      2. Installed Applications (v2.1: registry + MSIX packages + Start Menu shortcuts + directory scan)
       3. Running Processes
       4. TCP Listening Ports
       5. TCP Established Connections
@@ -369,6 +369,29 @@ function Get-ExePath {
     return $tok
 }
 
+
+function Get-UninstallExePath {
+    param([string]$Line)
+
+    if ([string]::IsNullOrWhiteSpace($Line)) { return $null }
+
+    $s = $Line.Trim()
+
+    if ($s.StartsWith('"')) {
+        $e = $s.IndexOf('"', 1)
+        if ($e -gt 1) { return $s.Substring(1, $e - 1) }
+        return $null
+    }
+
+    $m = [regex]::Match($s, '^\S+\.(exe|mst|msi)')
+    if ($m.Success) { return $m.Value }
+
+    $m2 = [regex]::Match($s, '(.*?\.(exe|msi))(\s|$)')
+    if ($m2.Success) { return $m2.Groups[1].Value }
+
+    return ($s -split '\s+')[0]
+}
+
 # ==================================================
 # 1. Windows Services
 # ==================================================
@@ -464,6 +487,114 @@ try {
 catch {
     Write-InventoryError "Applications" $_.Exception.Message
 }
+
+# --------------------------------------------------
+# v2.1 Supplementary sources for applications that do
+# NOT register in the Uninstall registry:
+#   (a) MSIX / Store packages (third-party)
+#   (b) Start Menu shortcuts resolving outside known/OS paths
+#   (c) Program directories without any registry footprint
+# Extra rows are appended and tagged in RegistryPath
+# (Extra:MSIX / Extra:StartMenu / Extra:DirectoryReview).
+# --------------------------------------------------
+try {
+
+    $knownExeDirs = @()
+    $regNormNames = @()
+
+    foreach ($app in $Applications) {
+        $regNormNames += ($app.DisplayName -replace '[^0-9A-Za-z\u4e00-\u9fff]','').ToLowerInvariant()
+        if ($app.InstallLocation) { $knownExeDirs += $app.InstallLocation.TrimEnd('\') }
+        $u = Get-UninstallExePath $app.UninstallString
+        if ($u) { $p = Split-Path -Parent $u -ErrorAction SilentlyContinue; if ($p -and $p.Length -gt 3) { $knownExeDirs += $p } }
+    }
+    $knownExeDirs = @($knownExeDirs | Where-Object { $_ -and $_ -ne "C:\" } | Sort-Object -Unique)
+
+    # (a) third-party MSIX packages
+    Get-AppxPackage -ErrorAction SilentlyContinue |
+        Where-Object { -not $_.NonRemovable -and $_.Name -notmatch "^(Microsoft\.|MicrosoftWindows\.|Windows\.)" } |
+        ForEach-Object {
+            $Applications += [PSCustomObject]@{
+                DisplayName = $_.Name
+                DisplayVersion = $_.Version
+                Publisher = $_.Publisher
+                InstallDate = $null
+                InstallLocation = $_.InstallLocation
+                InstallSource = "MSIX"
+                UninstallString = ""
+                RegistryPath = "Extra:MSIX"
+            }
+        }
+
+    # (b) Start Menu shortcuts -> executable targets outside known dirs / OS components
+    $shell = New-Object -ComObject WScript.Shell
+    $seenTargets = @{}
+    $menuRoots = @(
+        (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"),
+        "C:\ProgramData\Microsoft\Windows\Start Menu\Programs"
+    )
+    foreach ($root in $menuRoots) {
+        Get-ChildItem -LiteralPath $root -Recurse -Filter *.lnk -File -ErrorAction SilentlyContinue |
+        ForEach-Object {
+            try {
+                $target = $shell.CreateShortcut($_.FullName).TargetPath
+                if ([string]::IsNullOrWhiteSpace($target)) { return }
+                if ($target -notmatch "(?i)\.exe$") { return }
+                if ($target -match "(?i)^$([regex]::Escape($env:SystemRoot))\\") { return }
+                if ($target -match "(?i)\\(WindowsApps|WSL|Hyper-V|Windows Kits|Windows Media Player)(\\|$)") { return }
+                $tDir = Split-Path -Parent $target
+                if ($tDir) { foreach ($kd in $knownExeDirs) { if ($tDir -like "$kd*") { return } } }
+                $tKey = $target.ToLowerInvariant()
+                if ($seenTargets.ContainsKey($tKey)) { return }
+                $seenTargets[$tKey] = $true
+                $Applications += [PSCustomObject]@{
+                    DisplayName = $_.BaseName
+                    DisplayVersion = ""
+                    Publisher = ""
+                    InstallDate = $null
+                    InstallLocation = $tDir
+                    InstallSource = "StartMenuShortcut"
+                    UninstallString = $target
+                    RegistryPath = "Extra:StartMenu"
+                }
+            }
+            catch { }
+        }
+    }
+
+    # (c) program directories with no registry footprint (possible portable / leftover / hidden installs)
+    function Test-AppDirKnown {
+        param([string]$DirName, [string]$DirPath)
+        $n = ($DirName -replace "[^0-9A-Za-z\u4e00-\u9fff]","").ToLowerInvariant()
+        if ($n.Length -ge 4) {
+            foreach ($r in $regNormNames) { if ($r -and ($r.Contains($n) -or $n.Contains($r) -and $r.Length -ge 5)) { return $true } }
+        }
+        foreach ($kd in $knownExeDirs) { if ($DirPath -like "$kd*" -or $kd -like "$DirPath*") { return $true } }
+        return $false
+    }
+    $dirRoots = @("$env:LOCALAPPDATA\Programs", $env:ProgramFiles, ${env:ProgramFiles(x86)})
+    foreach ($dr in $dirRoots) {
+        Get-ChildItem -LiteralPath $dr -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notmatch "(?i)^(Microsoft|Windows|Internet Explorer|Common|Temp|Modem|MSBuild|dotnet|Realtek|Intel|Nvidia|WSL|Hyper-V)" } |
+        ForEach-Object {
+            $fp = $_.FullName.TrimEnd("\")
+            if (Test-AppDirKnown -DirName $_.Name -DirPath $fp) { return }
+            $exe = Get-ChildItem -LiteralPath $fp -Recurse -Filter *.exe -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $exe) { return }
+            $Applications += [PSCustomObject]@{
+                DisplayName = $_.Name
+                DisplayVersion = ""
+                Publisher = ""
+                InstallDate = $null
+                InstallLocation = $fp
+                InstallSource = "DirectoryScan"
+                UninstallString = ""
+                RegistryPath = "Extra:DirectoryReview"
+            }
+        }
+    }
+}
+catch { Write-InventoryError "Applications-ExtraSources" $_.Exception.Message }
 
 Export-Inventory "02_Installed_Applications" $Applications
 
