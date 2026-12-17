@@ -196,3 +196,16 @@ Open an issue with: tool version, OS + PowerShell version (from the banner print
 ## License / 授權
 
 See [LICENSE](LICENSE). / 見 LICENSE 檔案。
+
+---
+
+<a name="繁體中文"></a>
+# 繁體中文總覽（English 讀者可略過）
+
+以上英文章節為完整說明，此處提供重點摘要：
+
+1. **這是什麼**：單檔 PowerShell 盤點腳本，一次產出 22 類 CSV（服務/程式/網路/防火牆/排程/啟動項/二進位 hash 簽章/帳號/完整持久化/驅動/事件紀錄/容器 VM/安全基線…），供離線稽核使用。
+2. **怎麼跑**：`.\WinSrvInventory.ps1`（建議管理員）；快速模式加 `-NoHash -SkipForensics`；參數見上方對照表。
+3. **安全性**：唯讀、免安裝、不對外連線；輸出 CSV 屬敏感資料請自行保管。
+4. **怎麼看**：先跑 `analysis/` 判讀工具或依上方七點檢查清單；填妥 `22_Metadata.template.json` 基準問卷後判讀最完整。
+5. **權限**：一般身分可用但五類資料（帳號清單、Security log、WMI/BITS、SecureBoot/BitLocker、他人自啟項）需管理員；缺少的项目會寫入 99 錯誤檔。
