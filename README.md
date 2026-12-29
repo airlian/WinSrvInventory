@@ -7,10 +7,16 @@
 
 <a name="english"></a>
 A **read-only**, single-file PowerShell inventory tool for Windows servers and workstations.
-One run produces a structured CSV snapshot (22 data categories) that can be reviewed offline —
+One run produces a structured CSV snapshot (29 data categories) that can be reviewed offline —
 no agent, no installation, no cloud, no outbound network services.
 
-一句話：**一支腳本、單次執行、22 類 CSV 快照；唯讀、免安裝、資料留在本機。**
+v3 adds fingerprint / client-runtime sections 23–29 covering a 109-item checklist
+(localization & device identity, hardware, network & proxy, user behaviour, system & security,
+virtualization & cloud, client runtime). See the [checklist mapping](#v3-fingerprint-checklist-109-items) below.
+
+一句話：**一支腳本、單次執行、29 類 CSV 快照；唯讀、免安裝、資料留在本機。**
+
+v3 新增 23–29 段指紋/用戶端執行環境（對應 109 項清單）；預設唯讀、TPM 只存公鑰雜湊、輸入取樣需 `-SampleInput` 啟用。
 
 ---
 
@@ -81,6 +87,10 @@ powershell -ExecutionPolicy Bypass -File .\WinSrvInventory.ps1
 | `-UserDirMax` | `20000` | Cap on section 17 (user-writable executables); raise for full sweeps |
 | `-EventDays` | `14` | Lookback window for event-log extraction |
 | `-NoOpen` | off | Do not open the output folder at the end (for scheduled runs) |
+| `-SkipFingerprint` | off | Skip sections 23–29 (v3 fingerprint / client runtime) |
+| `-SampleInput` | off | **Opt-in only:** 5-second keyboard/mouse sampling for #48/#49 (default: `Not sampled`) |
+| `-ClientPattern` | `Claude` | Client to fingerprint in section 29 (process / install name) |
+| `-WatchDomains` | see script | Hosts-file domains flagged in #43 (`-WatchDomains a.com,b.com`) |
 
 ### Scheduled collection / 定期排程
 
@@ -119,9 +129,43 @@ schtasks /Create /TN "Inventory" /SC MONTHLY /D 1 /ST 03:00 `
 | `20_Workloads` | Docker / WSL / Hyper-V / VMware VMX | 容器與虛擬化工作負載 |
 | `21_Security_Posture` | SecureBoot, BitLocker, HVCI, AV, RDP, WinRM, FW logging | 安全基線 |
 | `22_Metadata.template.json` | Baseline questionnaire (fill in; enables anomaly judgement) | 基準問卷（人填） |
+| `23_Localization_Identity` | Language/country/timezone/NTP; MachineGuid, SQM, product ID, install date, SMBIOS UUID, boot ID, TPM EK/SRK (hash only), derived ID, hardware-key certs | 語言/時區/NTP＋裝置身分 |
+| `24_Hardware` | CPU/memory/GPU/disk/home-disk/motherboard/BIOS/ACPI/SMBIOS/displays/audio | 硬體 |
+| `25_Network_Proxy` | Adapters, IP table, listeners, DNS, system proxy + resolution, Clash/Sing-box fingerprints, TLS cert environment, non-public roots, hosts watchlist, RDP/SSH, domain/Azure AD join | 網路與代理 |
+| `26_User_Behavior` | 5 s keyboard/mouse (opt-in), uptime, idle bucket, lock/battery/remote session, users/groups, environment (sensitive values redacted), privilege | 使用者行為 |
+| `27_System_Security` | OS/build, license/KMS, developer/Insider, SecureBoot/TPM/BitLocker, Defender services/realtime/tamper/signatures, third-party AV, Security Center, code integrity, test signing | 系統與安全狀態 |
+| `28_Virtualization_Cloud` | VMware/VirtualBox/QEMU/Parallels/Xen/AWS/GCP/Azure guest vs presence, hypervisor flag, sandbox | 虛擬化與雲 |
+| `29_Client_Runtime` | Client version/channel/build age/startup proxy/autostart/admin/GPU/devtools/debugtools/command line/DLL modules/data dir/secure storage/Node/Electron/injection/hook/headless/redirect/time-forgery heuristics | 用戶端執行環境 |
 | `99_Inventory_Errors` | Non-fatal collection errors (e.g. privileges) | 採集錯誤紀錄 |
 
-Sections 11–22 can be skipped entirely with `-SkipForensics`.
+Sections 11–22 can be skipped entirely with `-SkipForensics`; sections 23–29 with `-SkipFingerprint` (they run independently of `-SkipForensics`).
+
+<a name="v3-fingerprint-checklist-109-items"></a>
+### v3 fingerprint checklist (109 items)
+
+| # | Item | Section | Notes |
+|---|---|---|---|
+| 1–4 | System language, country/region, timezone, NTP sync | 23 | `w32tm /query` is a local query only; no sync performed |
+| 5–10 | MachineGuid, SQM MachineId, product ID, install date, SMBIOS UUID, boot ID | 23 | #9 is the SMBIOS Type 1 UUID; #10 uses `LastBootUpTime` (no dedicated boot-ID registry value on all builds) |
+| 11–14 | TPM EK, TPM SRK, persistent random ID, hardware-key certs | 23 | EK public material/hash only; SRK is non-exportable by design (reported as such); #13 is a derived hash of existing IDs — no file is created |
+| 15–19 | CPU model/architecture/cores/revision/topology | 24 | Topology derived from WMI counts, not CPUID |
+| 20–25 | Memory, GPU vendor/Device ID/driver, disk model, home-disk capacity | 24 |  |
+| 26–30 | Motherboard, BIOS vendor/model, ACPI, SMBIOS | 24 | ACPI tables are not dumped (needs a dedicated tool); SMBIOS via `Win32_*` Type 0/1/2 |
+| 31–32 | Displays, audio devices | 24 |  |
+| 33–36 | Interfaces, IP table, TCP listeners, DNS config | 25 |  |
+| 37–38 | System proxy, proxy resolution | 25 | DNS resolution only — no outbound connection; proxy URLs redacted |
+| 39–40 | Clash, Sing-box fingerprints | 25 | Process/service/port + config **metadata only** (contents never read) |
+| 41–43 | TLS cert environment, non-public roots, hosts watchlist | 25 | #42 is a heuristic (self-signed without O=/C=, DC= CA, expired) |
+| 44–47 | RDP, SSH, domain join, Azure AD join | 25 | `dsregcmd /status` is a local query |
+| 48–49 | Keyboard/mouse ops in 5 s | 26 | **Opt-in:** `-SampleInput` only (default `Not sampled`) |
+| 50–60 | Uptime, idle bucket, lock, battery, remote session, session type, users/admins, environment, privilege, groups | 26 | #58 redacts sensitive-named variables; lock uses a logonui heuristic (WTS P/Invoke does not resolve on all builds) |
+| 61–68 | OS version/build, started, license, KMS, developer mode, Insider, SecureBoot | 27 |  |
+| 69–74 | TPM, BitLocker, Defender service/realtime/tamper/signatures | 27 | Needs Administrator for full TPM/BitLocker/Defender detail; unknowns recorded, never guessed |
+| 75–78 | Third-party AV, Security Center providers, code integrity, test signing | 27 |  |
+| 79–88 | VMware/VirtualBox/QEMU/Parallels/Xen/AWS/GCP/Azure, hypervisor flag, sandbox | 28 | Guest (BIOS/System) vs host-software presence are reported separately; cloud metadata endpoints are **never** queried |
+| 89–109 | Client version/channel/build age/startup/autostart/admin/GPU/devtools/debugtools/command line/DLLs/data dir/secure storage/Node/Electron/injection/hook/headless/redirect/time-forgery | 29 | Target via `-ClientPattern` (default `Claude`); #92 is a process-age proxy, not a startup measurement; secure-storage files are metadata-only |
+
+Every 23–29 row carries `Source` and `Confidence` (High/Medium/Low); `Unknown` is a valid result. Review with `python analysis/analyze_fingerprint.py <inventory-dir>`.
 
 ---
 
@@ -148,11 +192,26 @@ A companion Python triage toolkit (no dependencies, works offline) ships in `ana
 
 ---
 
+## Analysis toolkit (analysis/) / 判讀工具箱
+
+The repository ships a dependency-free Python toolkit for reviewing snapshots
+(`analysis/`; see `analysis/README.md` for full documentation):
+
+| Script | Purpose |
+|---|---|
+| `analyze_inventory.py` | Full-inventory review (sections 00–08) |
+| `analyze_persistence.py` | 3-layer persistence review (tasks/startup + allowlist) |
+| `client_security_review.py` | Customer delivery check: services/processes, ports/connections, schedules/startup |
+| `isms_compare.py` | Approved-software list (docx) vs snapshot comparison with version rules |
+| `analyze_prtg.py` | PRTG host-specific cross-reference |
+| `verify_software.md` / `data_gaps.md` / `allowlist.txt` | SOP, data-gap checklist, confirmed-items registry |
+
 ## Security & privacy notes / 安全與隱私聲明
 
 - **Read-only.** The tool never modifies system settings, registry, services or files. Collected commands are query-only (`Get-*`, `quser`, `netsh show`, `docker ps`, `wsl -l`).
 - **No installation, no persistence** added by the tool itself.
-- **No outbound connections.** Only reverse-DNS queries to the machine's own DNS servers.
+- **No outbound connections.** Only reverse-DNS queries to the machine's own DNS servers. Cloud metadata endpoints (EC2/GCP/Azure) and external NTP are never queried.
+- **Fingerprint sections stay within the same rules:** TPM handling is public-key/hash only (never private keys); secure-storage files are metadata-only; proxy configuration files and environment variables with sensitive names are never dumped; input sampling (#48/#49) is opt-in only (`-SampleInput`).
 - **The CSV output is sensitive.** It contains account names, network topology, software and firewall posture. Store and transport snapshots according to your data-handling policy. Do not paste snapshots into public channels.
 - Running as a standard user is supported: the tool degrades gracefully and records every privileged section it could not collect into `99_Inventory_Errors.log`.
 
@@ -166,6 +225,7 @@ A companion Python triage toolkit (no dependencies, works offline) ships in `ana
 
 | Version | Highlights |
 |---|---|
+| 3.x | Sections 23–29: fingerprint / client-runtime coverage for the 109-item checklist (localization, identity, hardware, network & proxy, user behaviour, system & security, virtualization & cloud, client runtime); `analyze_fingerprint.py` triage |
 | 2.x (formerly `WindowsServerInventory_Enhanced_v2.ps1`) | Sections 11–22 (binary forensics, accounts, persistence, drivers, events, posture); baseline metadata template; in-memory reuse for speed (~8 min full run) |
 | 1.x (formerly `..._Enhanced.ps1`) | Sections 0–10 incl. scheduled tasks & startup items with persistence heuristics |
 | 1.0 | Core 8-section inventory |
@@ -204,7 +264,7 @@ See [LICENSE](LICENSE). / 見 LICENSE 檔案。
 
 以上英文章節為完整說明，此處提供重點摘要：
 
-1. **這是什麼**：單檔 PowerShell 盤點腳本，一次產出 22 類 CSV（服務/程式/網路/防火牆/排程/啟動項/二進位 hash 簽章/帳號/完整持久化/驅動/事件紀錄/容器 VM/安全基線…），供離線稽核使用。
+1. **這是什麼**：單檔 PowerShell 盤點腳本，一次產出 29 類 CSV（服務/程式/網路/防火牆/排程/啟動項/二進位 hash 簽章/帳號/完整持久化/驅動/事件紀錄/容器 VM/安全基線＋v3 指紋/用戶端執行環境 23–29 段），供離線稽核使用。
 2. **怎麼跑**：`.\WinSrvInventory.ps1`（建議管理員）；快速模式加 `-NoHash -SkipForensics`；參數見上方對照表。
 3. **安全性**：唯讀、免安裝、不對外連線；輸出 CSV 屬敏感資料請自行保管。
 4. **怎麼看**：先跑 `analysis/` 判讀工具或依上方七點檢查清單；填妥 `22_Metadata.template.json` 基準問卷後判讀最完整。

@@ -1,0 +1,15 @@
+# ── 盤點快照與衍生報告:含網域/主機名/內網IP/憑證指紋,一律不進版控 ──
+Snapshot_LastRun/
+Snapshot_*/
+analysis/report_last_run.md
+analysis/report*.txt
+
+# ── 稽核登記簿:含客戶案名與主機名,去識別化前不外傳 ──
+analysis/allowlist.txt
+
+# ── 其他 ──
+*.tmp
+*.bak
+Thumbs.db
+Desktop.ini
+.DS_Store
